@@ -2,243 +2,289 @@
  ============================================================================
  Name        : TinyNN.c
  Author      : Darius Malysiak
- Version     : 0.01
+ Version     : 0.02
  Copyright   : It's mine
- Description : A tiny 2-layer NN (one input neuron and one output neuron) implementation with backpropagation training
+ Description : A tiny neural network (1 input, one hidden sigmoid layer,
+               1 linear output) trained with online backpropagation and
+               momentum to approximate sin(x) on [0, pi].
  ============================================================================
  */
 
-//general NN params
-#define NEURON_COUNT 2000
-#define SAMPLE_COUNT 200
-#define MAX_ITERATIONS 2000
-
-//these we need!
 #include <stdlib.h>
+#include <stdio.h>
 #include <math.h>
 #include "TinyNN.h"
 
-//flavor!
-//#define MEASURE_TIME
-//#define FANCY
-#define OUTPUT
+/* general NN params, each can be overridden at compile time with -D... */
+#ifndef NEURON_COUNT
+#define NEURON_COUNT 10
+#endif
+#ifndef SAMPLE_COUNT
+#define SAMPLE_COUNT 200
+#endif
+#ifndef MAX_ITERATIONS
+#define MAX_ITERATIONS 10000
+#endif
+#ifndef LEARNING_RATE
+#define LEARNING_RATE 0.01
+#endif
+#ifndef MOMENTUM
+#define MOMENTUM 0.9
+#endif
+#ifndef ERROR_THRESHOLD
+#define ERROR_THRESHOLD 0.0001
+#endif
+#ifndef BIAS
+#define BIAS 1.0
+#endif
+#ifndef RANDOM_SEED
+#define RANDOM_SEED 2463534242u
+#endif
+#ifndef REPORT_EVERY
+#define REPORT_EVERY 100
+#endif
 
-#include <stdio.h>
+#define PI 3.14159265358979323846
+
+/* flavor! */
+/* #define MEASURE_TIME */
+/* #define FANCY */
 
 #ifdef MEASURE_TIME
 #include <time.h>
-#include <stdio.h>
-
-void tickDiff(struct timespec* start, struct timespec* end, struct timespec* diff)
-{
-
-    if ((end->tv_nsec-start->tv_nsec)<0) {
-    	diff->tv_sec = end->tv_sec-start->tv_sec-1;
-    	diff->tv_nsec = 1000000000+end->tv_nsec-start->tv_nsec;
-    } else {
-    	diff->tv_sec = end->tv_sec-start->tv_sec;
-    	diff->tv_nsec = end->tv_nsec-start->tv_nsec;
-    }
-}
-
-#define TIC struct timespec* a = (struct timespec*) malloc(sizeof(struct timespec)); \
-	struct timespec* b = (struct timespec*) malloc(sizeof(struct timespec)); \
-	struct timespec* diff = (struct timespec*) malloc(sizeof(struct timespec)); \
-	clock_gettime(CLOCK_REALTIME, a);
-
-#define TOC clock_gettime(CLOCK_REALTIME, b); \
-	tickDiff(a,b,diff); \
-	printf("Process took = %.9Lf s\n",(long double)(diff->tv_sec + 0.000000001*diff->tv_nsec) ); \
-	free(a); \
-	free(b); \
-	free(diff);
-#endif
-
-#ifdef FANCY
-#include <stdio.h>
-#endif
-
-#ifdef OUTPUT
-#include <stdio.h>
+#define TIC struct timespec tic_start, tic_end; \
+	clock_gettime(CLOCK_MONOTONIC, &tic_start);
+#define TOC clock_gettime(CLOCK_MONOTONIC, &tic_end); \
+	printf("Process took = %.9f s\n", (double)(tic_end.tv_sec - tic_start.tv_sec) \
+		+ 1e-9 * (double)(tic_end.tv_nsec - tic_start.tv_nsec));
 #endif
 
 /*
- * the derivative of the sigmoid function
+ * own pseudo random generator (xorshift32): the network starts with the same
+ * weights no matter which C library (glibc, musl, ...) the program is linked with
  */
-inline NETWORK_DATA_TYPE g_deriv(NETWORK_DATA_TYPE a)
-{
-	NETWORK_DATA_TYPE sigmoid = 1.0 / (1.0 + exp(-1.0*a));
+static unsigned int random_state = RANDOM_SEED;
 
-	return sigmoid*(1.0-sigmoid);
+static unsigned int nextRandom(void)
+{
+	random_state ^= random_state << 13;
+	random_state ^= random_state >> 17;
+	random_state ^= random_state << 5;
+	return random_state;
+}
+
+/* uniform value from [0,1] */
+static NETWORK_DATA_TYPE uniformRandom(void)
+{
+	return (NETWORK_DATA_TYPE)nextRandom() / (NETWORK_DATA_TYPE)0xFFFFFFFFu;
 }
 
 /*
  * the sigmoid function
  */
-inline NETWORK_DATA_TYPE g(NETWORK_DATA_TYPE a)
+static inline NETWORK_DATA_TYPE g(NETWORK_DATA_TYPE a)
 {
-	return 1.0 / (1.0 + exp(-1.0*a));
+	return 1.0 / (1.0 + exp(-a));
 }
 
 /*
- * samples the sin function from 'start' to 'end' with 'size' equidistant steps
+ * the derivative of the sigmoid function, expressed through its value g(a)
  */
+static inline NETWORK_DATA_TYPE g_deriv_from_g(NETWORK_DATA_TYPE g_a)
+{
+	return g_a * (1.0 - g_a);
+}
+
 void sampleSine(NETWORK_DATA_TYPE* input, NETWORK_DATA_TYPE* output, NETWORK_DATA_TYPE start, NETWORK_DATA_TYPE end, unsigned int size)
 {
-	NETWORK_DATA_TYPE step = (end-start)/(NETWORK_DATA_TYPE)size;
+	NETWORK_DATA_TYPE step = (size > 1) ? (end - start) / (NETWORK_DATA_TYPE)(size - 1) : 0;
 
 	unsigned int i;
-	for(i=0; i<size; ++i)
+	for(i = 0; i < size; ++i)
 	{
 		input[i] = start + step * (NETWORK_DATA_TYPE)i;
 		output[i] = sin(input[i]);
 	}
 }
 
-/*
- * fills the array with values from [-0.5,0.5]
- */
-void fillArrayRand(NETWORK_DATA_TYPE* array, unsigned int size)
+void fillArrayRand(NETWORK_DATA_TYPE* array, unsigned int size, NETWORK_DATA_TYPE scale)
 {
 	unsigned int i;
-	for(i=0; i<size; ++i)
+	for(i = 0; i < size; ++i)
 	{
-		array[i] = (NETWORK_DATA_TYPE)rand()/(NETWORK_DATA_TYPE)RAND_MAX - 0.5;
+		array[i] = (uniformRandom() - 0.5) * 2.0 * scale;
 	}
 }
 
-/*
- * fills the array with 0
- */
 void fillArrayNull(NETWORK_DATA_TYPE* array, unsigned int size)
 {
 	unsigned int i;
-	for(i=0; i<size; ++i)
+	for(i = 0; i < size; ++i)
 	{
 		array[i] = (NETWORK_DATA_TYPE)0;
 	}
 }
 
+/* random order of the training samples (Fisher-Yates) */
+static void shuffle(unsigned int* order, unsigned int size)
+{
+	unsigned int i;
+	for(i = size - 1; i > 0; --i)
+	{
+		unsigned int j = nextRandom() % (i + 1);
+		unsigned int tmp = order[i];
+		order[i] = order[j];
+		order[j] = tmp;
+	}
+}
+
+/* the network: weights plus the last change of every weight (momentum) */
+static NETWORK_DATA_TYPE weights_layer0_1[NEURON_COUNT*2]; /* format = [input_w, bias_w, input_w, bias_w, ...] */
+static NETWORK_DATA_TYPE weights_layer1_2[NEURON_COUNT + 1]; /* last entry: bias of the output neuron */
+static NETWORK_DATA_TYPE delta_weights_layer0_1[NEURON_COUNT*2];
+static NETWORK_DATA_TYPE delta_weights_layer1_2[NEURON_COUNT + 1];
+
+/* output of the hidden layer for the last propagated sample */
+static NETWORK_DATA_TYPE g_layer_1[NEURON_COUNT];
+
+/* propagates one input through the network */
+static NETWORK_DATA_TYPE forward(NETWORK_DATA_TYPE x, NETWORK_DATA_TYPE bias)
+{
+	NETWORK_DATA_TYPE NN_output = weights_layer1_2[NEURON_COUNT] * bias;
+
+	unsigned int j;
+	for(j = 0; j < NEURON_COUNT; ++j)
+	{
+		g_layer_1[j] = g(x * weights_layer0_1[2*j] + bias * weights_layer0_1[2*j+1]);
+		NN_output += weights_layer1_2[j] * g_layer_1[j];
+	}
+
+	return NN_output;
+}
+
+/* w(t+1) = w(t) + dw(t) with dw(t) = -eta * dE/dw + alpha * dw(t-1) */
+static inline void updateWeight(NETWORK_DATA_TYPE* w, NETWORK_DATA_TYPE* dw, NETWORK_DATA_TYPE gradient, NETWORK_DATA_TYPE eta, NETWORK_DATA_TYPE alpha)
+{
+	*dw = -eta * gradient + alpha * (*dw);
+	*w += *dw;
+}
+
+/* sum of squared errors of the network on sin(x) at 'size' points of [0, pi] */
+static NETWORK_DATA_TYPE evaluate(unsigned int size, NETWORK_DATA_TYPE bias, NETWORK_DATA_TYPE* max_error)
+{
+	NETWORK_DATA_TYPE sse = 0;
+	*max_error = 0;
+
+	unsigned int i;
+	for(i = 0; i < size; ++i)
+	{
+		NETWORK_DATA_TYPE x = PI * (NETWORK_DATA_TYPE)i / (NETWORK_DATA_TYPE)(size - 1);
+		NETWORK_DATA_TYPE error = forward(x, bias) - sin(x);
+
+		sse += error * error;
+		if(fabs(error) > *max_error)
+		{
+			*max_error = fabs(error);
+		}
+	}
+
+	return sse;
+}
+
 int train(NETWORK_DATA_TYPE eta, NETWORK_DATA_TYPE error_threshold, NETWORK_DATA_TYPE bias, NETWORK_DATA_TYPE alpha)
 {
-
-	NETWORK_DATA_TYPE total_error = error_threshold + 1.0;//why?
-
-	//data
+	/* training data */
 	NETWORK_DATA_TYPE input[SAMPLE_COUNT];
 	NETWORK_DATA_TYPE output[SAMPLE_COUNT];
+	unsigned int order[SAMPLE_COUNT];
 
-	//NN container for NEURON_COUNT neurons
-	NETWORK_DATA_TYPE NN_output = 0;
-	NETWORK_DATA_TYPE weights_layer0_1[NEURON_COUNT*2]; //don't forget the bias :-) {PSSSTT: format = [input_w, bias_w, input_w, bias_w...]}
-	NETWORK_DATA_TYPE weights_layer1_2[NEURON_COUNT];
+	/* init the network: hidden weights from [-1,1], output weights scaled by the fan-in */
+	fillArrayRand(weights_layer0_1, NEURON_COUNT*2, 1.0);
+	fillArrayRand(weights_layer1_2, NEURON_COUNT + 1, 1.0 / sqrt((NETWORK_DATA_TYPE)NEURON_COUNT));
 
-	NETWORK_DATA_TYPE delta_weights_layer0_1[NEURON_COUNT*2]; //don't forget the bias :-) {PSSSTT: format = [input_w, bias_w, input_w, bias_w...]}
-	NETWORK_DATA_TYPE delta_weights_layer1_2[NEURON_COUNT];
+	fillArrayNull(delta_weights_layer0_1, NEURON_COUNT*2);
+	fillArrayNull(delta_weights_layer1_2, NEURON_COUNT + 1);
 
-	NETWORK_DATA_TYPE delta_layer_2, delta_layer_1;
-	NETWORK_DATA_TYPE a;
-	NETWORK_DATA_TYPE g_layer_1[NEURON_COUNT];
-	NETWORK_DATA_TYPE g_deriv_layer_1[NEURON_COUNT];
-	NETWORK_DATA_TYPE delta_w_layer_2_1;
-	NETWORK_DATA_TYPE delta_w_layer_1_0;
+	/* create the training data */
+	sampleSine(input, output, 0, PI, SAMPLE_COUNT);
 
-	//init the network
-	fillArrayRand(weights_layer0_1,NEURON_COUNT*2);//random values for the weight 0->1
-	fillArrayRand(weights_layer1_2,NEURON_COUNT);//random values for the weights 1->2
+	unsigned int i;
+	for(i = 0; i < SAMPLE_COUNT; ++i)
+	{
+		order[i] = i;
+	}
 
-	fillArrayNull(delta_weights_layer0_1,NEURON_COUNT*2);
-	fillArrayNull(delta_weights_layer1_2,NEURON_COUNT);
-
-	//create the training data
-	sampleSine(input, output, 0, 3.14, SAMPLE_COUNT);
-
-	//train the network
+	/* train the network */
+	NETWORK_DATA_TYPE total_error = error_threshold + 1.0; /* make sure we enter the loop */
 	unsigned int iteration_count = 0;
+	NETWORK_DATA_TYPE max_error;
 
 	#ifdef MEASURE_TIME
 		TIC
 	#endif
 
-
 	while(total_error > error_threshold && iteration_count < MAX_ITERATIONS)
 	{
-		total_error = 0;//hmmm....
+		/* present the data to the NN in random order */
+		shuffle(order, SAMPLE_COUNT);
 
-		//present the data to the NN
-		unsigned int i;
-		for(i=0; i<SAMPLE_COUNT; ++i)
+		for(i = 0; i < SAMPLE_COUNT; ++i)
 		{
-			//propagate the sample forward
-			//layer 0 -> 1 ... and layer 1->2
+			unsigned int k = order[i];
+
+			/* propagate the sample forward */
+			NETWORK_DATA_TYPE NN_output = forward(input[k], bias);
+
+			/* calculate the error */
+			NETWORK_DATA_TYPE delta_layer_2 = NN_output - output[k];
+
+			/* backpropagate the deltas and update the weights */
 			unsigned int j;
-			for(j=0; j<NEURON_COUNT; ++j)
+			for(j = 0; j < NEURON_COUNT; ++j)
 			{
-				a = input[i] * weights_layer0_1[2*j] + bias * weights_layer0_1[2*j+1];
-				g_layer_1[j] = g(a);
-				g_deriv_layer_1[j] = g_deriv(a);
+				/* uses the output weight before its update */
+				NETWORK_DATA_TYPE delta_layer_1 = g_deriv_from_g(g_layer_1[j]) * weights_layer1_2[j] * delta_layer_2;
 
-				NN_output += weights_layer1_2[j] * g_layer_1[j];
+				updateWeight(&weights_layer1_2[j], &delta_weights_layer1_2[j], delta_layer_2 * g_layer_1[j], eta, alpha);
+				updateWeight(&weights_layer0_1[2*j], &delta_weights_layer0_1[2*j], delta_layer_1 * input[k], eta, alpha);
+				updateWeight(&weights_layer0_1[2*j+1], &delta_weights_layer0_1[2*j+1], delta_layer_1 * bias, eta, alpha);
 			}
+			updateWeight(&weights_layer1_2[NEURON_COUNT], &delta_weights_layer1_2[NEURON_COUNT], delta_layer_2 * bias, eta, alpha);
 
-			//calculate the errors
-			delta_layer_2 = NN_output - output[i];
-			total_error += delta_layer_2*delta_layer_2;
-
-			//backpropagate the deltas
-			//layer 2->1 ... and 1->0
-			for(j=0; j<NEURON_COUNT; ++j)
-			{
-				delta_layer_1 = g_deriv_layer_1[j] * weights_layer1_2[j] * delta_layer_2;
-				delta_w_layer_2_1 = delta_layer_2 * g_layer_1[j];
-
-				//?
-				weights_layer1_2[j] -= delta_w_layer_2_1 * eta + alpha*delta_weights_layer1_2[j] ;
-				delta_weights_layer1_2[j] = delta_w_layer_2_1 * eta + alpha*delta_weights_layer1_2[j] ;
-
-				delta_w_layer_1_0 = delta_layer_1 * input[i];
-				weights_layer0_1[2*j] -= delta_w_layer_1_0 * eta + alpha*delta_weights_layer0_1[2*j];
-				delta_weights_layer0_1[2*j] = delta_w_layer_1_0 * eta + alpha*delta_weights_layer0_1[2*j];
-
-				delta_w_layer_1_0 = delta_layer_1 * bias;
-				weights_layer0_1[2*j+1] -= delta_w_layer_1_0 * eta + alpha*delta_weights_layer0_1[2*j+1];
-				delta_weights_layer0_1[2*j+1] = delta_w_layer_1_0 * eta + alpha*delta_weights_layer0_1[2*j+1];
-			}
-
-			//update the weights (uppsi, did it already... but how?)
 			#ifdef FANCY
-			printf("sample error %f, should %f is %f\n",delta_layer_2,output[i], NN_output);
+			printf("sample error %f, should %f is %f\n", delta_layer_2, output[k], NN_output);
 			#endif
-
-			//prepare for the next nerve wrecking round
-			NN_output = 0;
 		}
-
-		#ifdef FANCY
-		printf("Total error %f\n\n",total_error);
-		#endif
 
 		++iteration_count;
 
-		fillArrayNull(delta_weights_layer0_1,NEURON_COUNT*2);
-		fillArrayNull(delta_weights_layer1_2,NEURON_COUNT);
+		/* error of the network after this round (not the sum collected while the weights still changed) */
+		total_error = evaluate(SAMPLE_COUNT, bias, &max_error);
 
-		#ifdef OUTPUT
-		printf("iteration %d Total error %f\n",iteration_count,total_error);
-		#endif
+		if(iteration_count % REPORT_EVERY == 0 || iteration_count == 1)
+		{
+			printf("iteration %u Total error %f\n", iteration_count, total_error);
+		}
 	}
 
 	#ifdef MEASURE_TIME
-			TOC
+		TOC
 	#endif
 
-	return EXIT_SUCCESS;
+	/* error of the trained network on the training data and between the training points */
+	NETWORK_DATA_TYPE train_sse = evaluate(SAMPLE_COUNT, bias, &max_error);
+	printf("\nfinished after %u iterations\n", iteration_count);
+	printf("training data: total error %.6f, mean squared error %.3e, max error %.3e\n",
+		train_sse, train_sse / SAMPLE_COUNT, max_error);
+
+	NETWORK_DATA_TYPE test_sse = evaluate(10 * SAMPLE_COUNT, bias, &max_error);
+	printf("test data (%u points): mean squared error %.3e, max error %.3e\n",
+		10 * SAMPLE_COUNT, test_sse / (10 * SAMPLE_COUNT), max_error);
+
+	return (train_sse <= error_threshold) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
-int main()
+int main(void)
 {
-
-	train(0.005, 0.01, 1.0, 0.4);
-
-	return EXIT_SUCCESS;
+	return train(LEARNING_RATE, ERROR_THRESHOLD, BIAS, MOMENTUM);
 }
