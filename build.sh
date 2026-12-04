@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds the TinyNN executable './nn' in the project root.
+# Configures and builds TinyNN with CMake; the executable ends up in build/nn.
 set -e
 cd "$(dirname "$0")"
-${CC:-gcc} -O2 -Wall -Wextra -o nn src/TinyNN.c -lm
+cmake -S . -B build "$@"
+cmake --build build
