@@ -1,6 +1,9 @@
 #!/bin/sh
-# Configures and builds TinyNN with CMake; the executable ends up in build/nn.
+# Builds TinyNN as a static musl executable in build/nn.
+# Needs CMake and musl-gcc (Debian/Ubuntu: apt install musl-tools).
+# Extra arguments go to the CMake configure step, e.g.
+#   ./build.sh -DCMAKE_BUILD_TYPE=Debug
 set -e
 cd "$(dirname "$0")"
-cmake -S . -B build "$@"
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/musl-toolchain.cmake "$@"
 cmake --build build
