@@ -1,0 +1,12 @@
+iteration 1 Total error 21.034260
+iteration 100 Total error 0.049192
+iteration 200 Total error 0.011787
+iteration 300 Total error 0.004903
+iteration 400 Total error 0.003522
+iteration 500 Total error 0.000702
+iteration 600 Total error 0.000342
+iteration 700 Total error 0.000129
+
+finished after 742 iterations
+training data: total error 0.000093, mean squared error 4.656e-07, max error 2.817e-03
+test data (2000 points): mean squared error 4.467e-07, max error 2.817e-03
