@@ -1,6 +1,8 @@
 /*
  ============================================================================
  Name        : freestanding.c
+ Author      : Darius Malysiak
+ License     : MIT, see LICENSE
  Description : Replacements for everything TinyNN.c takes from the C library
                (exp, sin, sqrt, fabs, printf, memset, memcpy, program start
                and exit), used when building with -nostdlib
@@ -9,11 +11,14 @@
                The functions only cover what TinyNN.c needs: printf knows
                %u %d %s %f %e (with precision), exp and sin use series
                expansions and are less exact in the last digits than libm.
+
+               With TINYNN_FREESTANDING_TEST defined the program start is
+               left out, so the unit tests can include this file.
  ============================================================================
  */
 
 #include <stdarg.h>
-typedef unsigned long size_t;
+#include <stddef.h>  /* size_t; stdarg.h and stddef.h come with the compiler, not with libc */
 
 static long sys3(long n, long a, long b, long c)
 { long r; __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c) : "rcx", "r11", "memory"); return r; }
@@ -67,9 +72,10 @@ static void pute(double v, int prec)
 	if((unsigned long)(v * scale + 0.5) >= 10 * scale) { v /= 10; ++e; }
 	putf(v, prec); put('e'); put(e < 0 ? '-' : '+'); putu(e < 0 ? -e : e, 2);
 }
-int printf(const char* f, ...)
+/* formats into 'out', returns the length */
+static int format(const char* f, va_list ap)
 {
-	va_list ap; va_start(ap, f); pos = 0;
+	pos = 0;
 	for(; *f; ++f)
 	{
 		if(*f != '%') { put(*f); continue; }
@@ -85,9 +91,16 @@ int printf(const char* f, ...)
 			default: put(*f);
 		}
 	}
-	va_end(ap);
-	sys3(1, 1, (long)out, pos);
 	return pos;
+}
+
+int printf(const char* f, ...)
+{
+	va_list ap; va_start(ap, f);
+	int n = format(f, ap);
+	va_end(ap);
+	sys3(1, 1, (long)out, n);
+	return n;
 }
 
 /*
@@ -97,6 +110,8 @@ int printf(const char* f, ...)
 void* memset(void* d, int c, size_t n) { volatile unsigned char* p = d; while(n--) *p++ = (unsigned char)c; return d; }
 void* memcpy(void* d, const void* s, size_t n) { volatile unsigned char* p = d; const unsigned char* q = s; while(n--) *p++ = *q++; return d; }
 
+#ifndef TINYNN_FREESTANDING_TEST
 int main(void);
 __attribute__((noreturn)) void _start_c(void) { sys3(60, main(), 0, 0); __builtin_unreachable(); }
 __asm__(".globl _start\n_start:\n\txor %rbp,%rbp\n\tand $-16,%rsp\n\tcall _start_c\n");
+#endif

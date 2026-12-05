@@ -2,8 +2,8 @@
  ============================================================================
  Name        : TinyNN.c
  Author      : Darius Malysiak
- Version     : 0.02
- Copyright   : It's mine
+ Version     : 0.03
+ License     : MIT, see LICENSE
  Description : A tiny neural network (1 input, one hidden sigmoid layer,
                1 linear output) trained with online backpropagation and
                momentum to approximate sin(x) on [0, pi].
@@ -14,35 +14,6 @@
 #include <stdio.h>
 #include <math.h>
 #include "TinyNN.h"
-
-/* general NN params, each can be overridden at compile time with -D... */
-#ifndef NEURON_COUNT
-#define NEURON_COUNT 10
-#endif
-#ifndef SAMPLE_COUNT
-#define SAMPLE_COUNT 200
-#endif
-#ifndef MAX_ITERATIONS
-#define MAX_ITERATIONS 10000
-#endif
-#ifndef LEARNING_RATE
-#define LEARNING_RATE 0.01
-#endif
-#ifndef MOMENTUM
-#define MOMENTUM 0.9
-#endif
-#ifndef ERROR_THRESHOLD
-#define ERROR_THRESHOLD 0.0001
-#endif
-#ifndef BIAS
-#define BIAS 1.0
-#endif
-#ifndef RANDOM_SEED
-#define RANDOM_SEED 2463534242u
-#endif
-#ifndef REPORT_EVERY
-#define REPORT_EVERY 100
-#endif
 
 #define PI 3.14159265358979323846
 
@@ -282,9 +253,4 @@ int train(NETWORK_DATA_TYPE eta, NETWORK_DATA_TYPE error_threshold, NETWORK_DATA
 		10 * SAMPLE_COUNT, test_sse / (10 * SAMPLE_COUNT), max_error);
 
 	return (train_sse <= error_threshold) ? EXIT_SUCCESS : EXIT_FAILURE;
-}
-
-int main(void)
-{
-	return train(LEARNING_RATE, ERROR_THRESHOLD, BIAS, MOMENTUM);
 }
